@@ -1,7 +1,23 @@
 import configparser
+import sys
 from pathlib import Path
 
-CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.ini"
+
+def external_config_path():
+    """Путь к config.ini рядом с EXE в сборке и в корне проекта в исходниках.
+
+    В режиме onedir PyInstaller кладёт запускаемый файл в dist/ShoeStore, а
+    рядом создаёт каталог _internal. Конфигурацию держим вне _internal, чтобы
+    её можно было править без пересборки, поэтому базой служит каталог EXE.
+    """
+    if getattr(sys, "frozen", False):
+        base = Path(sys.executable).resolve().parent
+    else:
+        base = Path(__file__).resolve().parent.parent
+    return base / "config.ini"
+
+
+CONFIG_PATH = external_config_path()
 
 
 class ConfigError(Exception):
