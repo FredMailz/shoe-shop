@@ -33,6 +33,130 @@
    Файл `config.ini` в репозиторий не попадает.
 5. Запустить приложение: `python main.py`
 
+## Запуск PostgreSQL через Docker Compose
+
+База данных PostgreSQL 14 запускается в контейнере, графическое приложение PyQt5 работает на хосте и подключается к опубликованному порту.
+
+### Предварительные требования
+
+- Docker Desktop с Linux-контейнерами (на Windows — с включённым WSL 2), Docker Engine и плагин Docker Compose v2;
+- свободный локальный порт 5433 (порт 5432 обычно занят локальной установкой PostgreSQL);
+- доступ в интернет при первой загрузке образов `postgres:14` и `python:3.10-slim`.
+
+### Создание `.env`
+
+Скопируйте `.env.example` в `.env` и задайте собственный локальный пароль:
+
+```
+copy .env.example .env      # Windows
+cp .env.example .env        # Linux / WSL
+```
+
+Переменные: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST_PORT`. Файл `.env` в репозиторий не попадает — он указан в `.gitignore`.
+
+### Запуск
+
+```
+docker compose config --quiet    # проверка синтаксиса и подстановки переменных
+docker compose up --build -d     # сборка образа db-check, запуск db и db-check
+docker compose ps -a             # db — Up (healthy), db-check — Exited (0)
+docker compose logs --tail=40 db-check
+```
+
+Сервис `db-check` выполняет разовую диагностическую проверку, поэтому его состояние `Exited (0)` после успешного запуска — норма.
+
+### Импорт базы
+
+```
+docker compose cp database/shoe_store.sql db:/tmp/shoe_store.sql
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U shoe_user -d shoe_store -f /tmp/shoe_store.sql
+docker compose run --rm db-check       # ожидаемый вывод: OK: база=shoe_store; таблиц=10
+```
+
+### Адрес подключения приложения
+
+Файл `config.ini`:
+
+```
+[database]
+host = localhost
+port = 5433
+name = shoe_store
+user = shoe_user
+password = <локальный пароль>
+```
+
+- `localhost:5433` — адрес для приложения на хосте: Compose публикует порт 5433, внутри контейнера это 5432;
+- `db:5432` — адрес внутри сети Compose, так к базе обращается сервис `db-check`. Имя `localhost` внутри контейнера указывает на сам контейнер, поэтому для `db-check` оно не подходит.
+
+### Проверка и остановка
+
+```
+python main.py              # каталог загружается из контейнерной БД
+docker compose stop         # остановка без удаления контейнеров
+docker compose start        # повторный запуск, данные сохраняются
+```
+
+Не используйте `docker compose down -v`: ключ `-v` удаляет тома вместе с данными базы.
+
+## Постоянное хранение и сети
+
+### Назначение тома `db_data`
+
+Файлы PostgreSQL лежат в именованном томе `db_data`, объявленном в `compose.yaml` и смонтированном в `/var/lib/postgresql/data`:
+
+```
+services:
+  db:
+    volumes:
+      - db_data:/var/lib/postgresql/data
+
+volumes:
+  db_data:
+```
+
+Том живёт отдельно от контейнера: `docker compose down` и `docker compose up -d --force-recreate db` пересоздают контейнер, но данные остаются в томе. Фактическое имя в Docker включает префикс проекта — `shoe-shop_db_data`; уточняйте его командой `docker volume ls`, а не угадывайте.
+
+### Резервная копия и восстановление
+
+Порядок важен: сначала копия, затем изменение схемы хранения. Данные из прежнего контейнера в новый том сами не переходят.
+
+```
+mkdir backups                                     # каталог исключён в .gitignore
+
+docker compose exec db pg_dump -U shoe_user -d shoe_store -f /tmp/shoe_store_before_volume.sql
+docker compose cp db:/tmp/shoe_store_before_volume.sql ./backups/shoe_store_before_volume.sql
+
+docker compose down                               # без -v: том не трогаем
+docker compose up --build -d
+
+docker compose cp ./backups/shoe_store_before_volume.sql db:/tmp/restore.sql
+docker compose exec db psql -v ON_ERROR_STOP=1 -U shoe_user -d shoe_store -f /tmp/restore.sql
+
+docker compose exec db psql -U shoe_user -d shoe_store -c \
+  "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE';"
+docker compose run --rm db-check
+```
+
+Дамп содержит данные магазина, поэтому `backups/` добавлен в `.gitignore` и в репозиторий не попадает.
+
+### Сетевые адреса
+
+| Кто подключается | Адрес | Почему |
+|---|---|---|
+| Сервис `db-check` внутри Compose | `db:5432` | имя сервиса разрешается встроенным DNS Docker, порт внутренний |
+| Приложение PyQt5 на хосте | `127.0.0.1:5433` | опубликованный порт `127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432` |
+
+Оба сервиса подключены к пользовательской сети `shoe-backend` (driver `bridge`), поэтому `db-check` видит `db` по имени. Публикация порта привязана к `127.0.0.1`: база доступна только с локального интерфейса хоста и не выставлена в локальную сеть.
+
+### Предупреждение о `down -v`
+
+- `docker compose stop` — останавливает контейнеры; сами контейнеры и данные сохраняются;
+- `docker compose down` — удаляет контейнеры и сеть; данные в именованном томе остаются;
+- `docker compose down -v` — удаляет и тома, объявленные в проекте: **учебная база будет потеряна**.
+
+Не выполняйте `docker compose down -v`, `docker volume prune` и `docker volume rm` без резервной копии и без согласования с преподавателем.
+
 ## Структура репозитория
 
 - `main.py` — точка входа приложения
