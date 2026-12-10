@@ -187,6 +187,67 @@ docker compose run --rm db-check
 Итоговая сумма по заказу не хранится, а вычисляется как `SUM(quantity * unit_price)` по строкам `order_items`,
 поэтому она всегда согласована с составом заказа.
 
+## Сборка исполняемого файла
+
+Приложение упаковывается в Windows-сборку PyInstaller в режиме `onedir`.
+Сборка выполняется в Windows в том же семействе ОС, где будет работать
+результат: PyInstaller не умеет собирать Windows EXE на Linux.
+
+### Команды
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m pip install pyinstaller
+
+# первая сборка — с консольным окном, чтобы видеть сообщения об ошибках
+python -m PyInstaller --noconfirm --clean --onedir --name ShoeStore main.py
+
+# повторные сборки — по spec-файлу, где уже включён каталог resources
+python -m PyInstaller --noconfirm --clean ShoeStore.spec
+```
+
+`ShoeStore.spec` хранится в репозитории: он фиксирует параметры сборки,
+поэтому повторная сборка не требует длинной командной строки.
+Ключевой параметр — `datas=[('resources', 'resources')]` в вызове `Analysis`.
+Конфликтующие опции одновременно в командной строке и в spec не указываются.
+
+### Почему пути вычисляются, а не заданы жёстко
+
+| Что ищем | В исходниках | В сборке onedir |
+|---|---|---|
+| `resources` | `Path(__file__).parent.parent / "resources"` | `Path(sys._MEIPASS) / "resources"` (каталог `_internal`) |
+| `config.ini` | корень проекта | каталог `ShoeStore.exe` (`Path(sys.executable).parent`) |
+
+Функции `resources_dir()` в `app/catalog_window.py` и `external_config_path()`
+в `app/config.py` различают режимы по признаку `sys.frozen`. Конфигурация
+специально остаётся **вне** `_internal`, чтобы менять параметры подключения
+без пересборки.
+
+### Что попадает в сборку и что нет
+
+- Внутри: код приложения, интерпретатор Python, PyQt5, psycopg2, каталог `resources`.
+- Снаружи: `config.ini` рядом с EXE.
+- Не попадает: PostgreSQL, Docker Desktop, `.env`, `config.ini` с реальным
+  паролем, каталог `.git`, виртуальное окружение.
+
+Сборка `dist/ShoeStore` передаётся целиком: одиночный EXE без каталога
+`_internal` не запускается.
+
+### Комплект поставки
+
+```
+ShoeStore-release/
+├── application/ShoeStore/      сборка onedir
+├── deployment/                 compose.yaml, .env.example, database/shoe_store.sql
+├── config.ini.example
+├── README.md
+└── INSTALL.md
+```
+
+Порядок развёртывания для получателя описан в [INSTALL.md](INSTALL.md).
+
 ## Автор
 
 FredMailz

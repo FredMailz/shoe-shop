@@ -1,3 +1,4 @@
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -18,7 +19,21 @@ from app.database import DatabaseError
 from app.pricing import previous_month_range, price_with_discount
 from app.stock import is_low_stock, stock_label
 
-RESOURCES_DIR = Path(__file__).resolve().parent.parent / "resources"
+
+def resources_dir():
+    """Каталог resources в исходниках и внутри сборки PyInstaller.
+
+    В сборке содержимое --add-data распаковывается в каталог _internal,
+    путь к которому на время работы приложения хранится в sys._MEIPASS.
+    """
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    else:
+        base = Path(__file__).resolve().parent.parent
+    return base / "resources"
+
+
+RESOURCES_DIR = resources_dir()
 PLACEHOLDER_IMAGE = RESOURCES_DIR / "picture.png"
 LOW_STOCK_COLOR = "#ffcccc"
 IMAGE_WIDTH = 150
